@@ -60,7 +60,7 @@ model User {
   organization    Organization?   @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   sessions        UserSession[]
   otpCodes        OTPCode[]
-  permissions     UserPermission[]
+  permissions     UserPermission[]    
   email_verified  Boolean?       @map("email_verified")
   first_name      String?        @map("first_name")
   last_name       String?        @map("last_name")

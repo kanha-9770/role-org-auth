@@ -86,7 +86,7 @@ export function RoleManagementSheet() {
 
   return (
     <Sheet open={state.isRoleSheetOpen} onOpenChange={handleClose}>
-      <div className="w-full p-0 overflow-hidden">
+      <SheetContent className="w-[900px] sm:max-w-[900px] p-0 overflow-hidden">
         <div className="flex flex-col h-full">
           {/* Header */}
           <SheetHeader className="px-6 py-4 border-b bg-gradient-to-r from-purple-50 to-blue-50">
@@ -311,7 +311,7 @@ export function RoleManagementSheet() {
           data={state.roles}
           expandedCount={state.expandedNodes.size}
         />
-      </div>
+      </SheetContent>
     </Sheet>
   )
 }
