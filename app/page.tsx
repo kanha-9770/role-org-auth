@@ -231,7 +231,6 @@ export default function OrganizationManagement() {
             </div>
           </div>
         </header>
-
         {/* Main Content */}
         <main>
           <OrganizationContent />
