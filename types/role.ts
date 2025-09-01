@@ -40,6 +40,7 @@ export interface UserUnitAssignment {
 }
 
 export interface UserAssignment {
+  userName: string;
   userId: string;
   roleId: string;
 }

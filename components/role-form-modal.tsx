@@ -14,6 +14,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Shield } from "lucide-react"
 
 export function RoleFormModal() {
+  console.log("[RoleFormModal] Component rendering started");
+
   const { state, dispatch, refreshData } = useRoles()
   const [formData, setFormData] = useState<RoleFormData>({
     name: "",
@@ -26,10 +28,19 @@ export function RoleFormModal() {
   const isEditing =
     state.selectedRole && state.selectedRole.id !== "new" && !state.selectedRole.hasOwnProperty("parentId")
 
+  console.log("[RoleFormModal] Current state:", {
+    isOpen,
+    isEditing,
+    selectedRole: state.selectedRole,
+    formData,
+    loading,
+  });
+
   useEffect(() => {
+    console.log("[RoleFormModal] useEffect triggered with selectedRole:", state.selectedRole);
     if (state.selectedRole) {
       if (state.selectedRole.id === "new") {
-        // Creating new role
+        console.log("[RoleFormModal] Setting formData for new role");
         setFormData({
           name: "",
           description: "",
@@ -37,7 +48,7 @@ export function RoleFormModal() {
           shareDataWithPeers: false,
         })
       } else if (state.selectedRole.hasOwnProperty("parentId")) {
-        // Creating child role (has parentId property)
+        console.log("[RoleFormModal] Setting formData for child role");
         setFormData({
           name: "",
           description: "",
@@ -45,7 +56,7 @@ export function RoleFormModal() {
           shareDataWithPeers: false,
         })
       } else {
-        // Editing existing role (no parentId property)
+        console.log("[RoleFormModal] Setting formData for editing existing role");
         setFormData({
           name: state.selectedRole.name,
           description: state.selectedRole.description,
@@ -56,6 +67,7 @@ export function RoleFormModal() {
   }, [state.selectedRole])
 
   const handleClose = () => {
+    console.log("[RoleFormModal] handleClose called");
     dispatch({ type: "SELECT_ROLE", payload: { role: null } })
     setFormData({
       name: "",
@@ -66,17 +78,20 @@ export function RoleFormModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    console.log("[RoleFormModal] handleSubmit called with formData:", formData);
 
     if (!formData.name.trim()) {
+      console.warn("[RoleFormModal] Validation failed: Role name is required");
       alert("Role name is required")
       return
     }
 
     setLoading(true)
+    console.log("[RoleFormModal] Setting loading to true");
 
     try {
       if (state.selectedRole?.id === "new" || state.selectedRole?.hasOwnProperty("parentId")) {
-        // Creating new role
+        console.log("[RoleFormModal] Creating new role. Sending POST request");
         const response = await fetch(`/api/organizations/${state.organizationId}/roles`, {
           method: "POST",
           headers: {
@@ -88,11 +103,13 @@ export function RoleFormModal() {
           }),
         })
 
+        console.log("[RoleFormModal] POST response status:", response.status);
+
         if (!response.ok) {
           throw new Error("Failed to create role")
         }
       } else if (state.selectedRole && state.selectedRole.id !== "new") {
-        // Editing existing role
+        console.log("[RoleFormModal] Updating existing role. Sending PUT request");
         const response = await fetch(`/api/roles/${state.selectedRole.id}`, {
           method: "PUT",
           headers: {
@@ -101,37 +118,44 @@ export function RoleFormModal() {
           body: JSON.stringify(formData),
         })
 
+        console.log("[RoleFormModal] PUT response status:", response.status);
+
         if (!response.ok) {
           throw new Error("Failed to update role")
         }
       }
 
-      // Refresh data and close modal
+      console.log("[RoleFormModal] Refreshing data after successful save");
       await refreshData()
       handleClose()
     } catch (error) {
-      console.error("Error saving role:", error)
+      console.error("[RoleFormModal] Error saving role:", error)
       alert("Failed to save role. Please try again.")
     } finally {
       setLoading(false)
+      console.log("[RoleFormModal] Setting loading to false");
     }
   }
 
   const getAllRoles = (roles: Role[]): Role[] => {
+    console.log("[RoleFormModal] getAllRoles called with roles:", roles);
     const result: Role[] = []
     roles.forEach((role) => {
       result.push(role)
       result.push(...getAllRoles(role.children))
     })
+    console.log("[RoleFormModal] getAllRoles returning:", result);
     return result
   }
 
   const availableParents = getAllRoles(state.roles).filter((role) => role.id !== state.selectedRole?.id)
+  console.log("[RoleFormModal] Available parents:", availableParents);
 
   return (
     <Dialog
       open={isOpen}
       onOpenChange={(open) => {
+        console.log("[RoleFormModal] Dialog onOpenChange called with open:", open);
         if (!open) {
           handleClose()
         }
@@ -153,7 +177,10 @@ export function RoleFormModal() {
             <Input
               id="name"
               value={formData.name}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              onChange={(e) => {
+                console.log("[RoleFormModal] Name input changed to:", e.target.value);
+                setFormData({ ...formData, name: e.target.value })
+              }}
               placeholder="Enter role name (e.g., Senior Software Engineer)"
               required
               className="focus:ring-purple-500 focus:border-purple-500"
@@ -165,7 +192,10 @@ export function RoleFormModal() {
               <Label htmlFor="parent">Reports To</Label>
               <Select
                 value={formData.parentId}
-                onValueChange={(value) => setFormData({ ...formData, parentId: value })}
+                onValueChange={(value) => {
+                  console.log("[RoleFormModal] Parent select changed to:", value);
+                  setFormData({ ...formData, parentId: value })
+                }}
               >
                 <SelectTrigger className="focus:ring-purple-500 focus:border-purple-500">
                   <SelectValue placeholder="Select parent role" />
@@ -186,7 +216,10 @@ export function RoleFormModal() {
             <Textarea
               id="description"
               value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              onChange={(e) => {
+                console.log("[RoleFormModal] Description textarea changed to:", e.target.value);
+                setFormData({ ...formData, description: e.target.value })
+              }}
               placeholder="Enter role description and responsibilities"
               rows={3}
               className="focus:ring-purple-500 focus:border-purple-500"
@@ -197,7 +230,10 @@ export function RoleFormModal() {
             <Checkbox
               id="shareData"
               checked={formData.shareDataWithPeers}
-              onCheckedChange={(checked) => setFormData({ ...formData, shareDataWithPeers: !!checked })}
+              onCheckedChange={(checked) => {
+                console.log("[RoleFormModal] Share data checkbox changed to:", !!checked);
+                setFormData({ ...formData, shareDataWithPeers: !!checked })
+              }}
               className="data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600"
             />
             <div>
