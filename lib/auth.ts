@@ -3,7 +3,7 @@ import { generateSMSOTP, sendOTPSMS, isValidPhoneNumber } from "./sms"
 import { prisma } from "./prisma"
 import bcrypt from "bcryptjs"
 
-// Types for authentication
+// Types for authentication (kept compatible with existing usage)
 export interface User {
   id: string
   email?: string
@@ -27,7 +27,7 @@ export interface OTPData {
   attempts?: number
 }
 
-// Map purpose to OTPType
+// Map purpose to OTPType (exact enum values in schema)
 const mapPurposeToOTPType = (
   purpose: string,
 ): "EMAIL_VERIFICATION" | "PASSWORD_RESET" | "TWO_FACTOR" | "REGISTRATION" | "LOGIN" | "MOBILE_VERIFICATION" => {
@@ -50,7 +50,61 @@ const mapPurposeToOTPType = (
   }
 }
 
-// User registration
+/**
+ * Helper: bootstrap an organization for a user
+ * - organization
+ * - Root OrganizationUnit
+ * - Admin Role
+ * - UserUnitAssignment
+ */
+async function bootstrapOrganizationForUser(tx: typeof prisma, userId: string, firstName?: string, lastName?: string) {
+  const organization = await tx.organization.create({
+    data: {
+      name: `${firstName || "User"} ${lastName || ""}`.trim() + "'s Organization",
+    },
+  })
+
+  const rootUnit = await tx.organizationUnit.create({
+    data: {
+      name: "Root",
+      description: "Top-level unit",
+      organizationId: organization.id,
+      level: 0,
+      sortOrder: 0,
+      isActive: true,
+    },
+  })
+
+  const adminRole = await tx.role.create({
+    data: {
+      name: "Admin",
+      description: "Organization administrator with full access",
+      organizationId: organization.id,
+    },
+  })
+
+  // Set user's primary organization
+  await tx.user.update({
+    where: { id: userId },
+    data: { organizationId: organization.id },
+  })
+
+  // Assign user to root unit with admin role
+  await tx.userUnitAssignment.create({
+    data: {
+      userId,
+      unitId: rootUnit.id,
+      roleId: adminRole.id,
+      notes: "Auto-assigned as organization admin on registration",
+    },
+  })
+
+  return { organization, rootUnit, adminRole }
+}
+
+/**
+ * User registration with automatic tenant bootstrap
+ */
 export const registerUser = async (userData: {
   firstName: string
   lastName: string
@@ -59,22 +113,13 @@ export const registerUser = async (userData: {
   password: string
 }): Promise<{ success: boolean; userId?: string; error?: string }> => {
   try {
-    if (!userData.firstName?.trim()) {
-      return { success: false, error: "First name is required" }
-    }
-
-    if (!userData.lastName?.trim()) {
-      return { success: false, error: "Last name is required" }
-    }
-
-    if (!isValidEmail(userData.email)) {
-      return { success: false, error: "Invalid email format" }
-    }
-
+    // Validations
+    if (!userData.firstName?.trim()) return { success: false, error: "First name is required" }
+    if (!userData.lastName?.trim()) return { success: false, error: "Last name is required" }
+    if (!isValidEmail(userData.email)) return { success: false, error: "Invalid email format" }
     if (userData.mobile && !isValidPhoneNumber(userData.mobile)) {
       return { success: false, error: "Invalid mobile number format" }
     }
-
     if (!userData.password || userData.password.length < 8 || !/^(?=.*[0-9])(?=.*[!@#$%^&*])/.test(userData.password)) {
       return {
         success: false,
@@ -82,14 +127,14 @@ export const registerUser = async (userData: {
       }
     }
 
+    // Uniqueness check
     const existingUser = await prisma.user.findFirst({
       where: {
         OR: [{ email: userData.email }, userData.mobile ? { mobile: userData.mobile } : {}].filter(
-          (condition) => Object.keys(condition).length > 0,
+          (c) => Object.keys(c).length > 0,
         ),
       },
     })
-
     if (existingUser) {
       return {
         success: false,
@@ -99,6 +144,7 @@ export const registerUser = async (userData: {
 
     const hashedPassword = await bcrypt.hash(userData.password, 12)
 
+    // Create user first (PENDING_VERIFICATION so OTP flow can activate)
     const newUser = await prisma.user.create({
       data: {
         email: userData.email,
@@ -112,16 +158,21 @@ export const registerUser = async (userData: {
       },
     })
 
+    // Bootstrap organization so the user is admin immediately
+    await prisma.$transaction(async (tx) => {
+      await bootstrapOrganizationForUser(tx, newUser.id, userData.firstName, userData.lastName)
+    })
+
     return { success: true, userId: newUser.id }
   } catch (error: any) {
     console.error("Registration error:", error)
-    if (error.code === "P2002") {
+    if (error?.code === "P2002") {
       return {
         success: false,
         error: `A user with this ${error.meta?.target?.includes("email") ? "email" : "mobile number"} already exists`,
       }
     }
-    if (error.code === "P1001") {
+    if (error?.code === "P1001") {
       return { success: false, error: "Database connection failed" }
     }
     return { success: false, error: `Registration failed: ${error.message || "Unknown error"}` }
@@ -130,17 +181,16 @@ export const registerUser = async (userData: {
   }
 }
 
-// Send OTP for verification
+/**
+ * Send OTP for verification/login/reset
+ */
 export const sendOTP = async (
   identifier: string,
   type: "email" | "mobile",
   purpose: "REGISTRATION" | "LOGIN" | "PASSWORD_RESET" | "EMAIL_VERIFICATION" | "MOBILE_VERIFICATION" | "TWO_FACTOR",
 ): Promise<{ success: boolean; error?: string }> => {
   try {
-    if (type === "email" && !isValidEmail(identifier)) {
-      return { success: false, error: "Invalid email format" }
-    }
-
+    if (type === "email" && !isValidEmail(identifier)) return { success: false, error: "Invalid email format" }
     if (type === "mobile" && !isValidPhoneNumber(identifier)) {
       return { success: false, error: "Invalid mobile number format" }
     }
@@ -148,23 +198,21 @@ export const sendOTP = async (
     const user = await prisma.user.findFirst({
       where: {
         OR: [type === "email" ? { email: identifier } : {}, type === "mobile" ? { mobile: identifier } : {}].filter(
-          (condition) => Object.keys(condition).length > 0,
+          (c) => Object.keys(c).length > 0,
         ),
       },
     })
 
-    if (!user && purpose !== "REGISTRATION" && purpose !== "EMAIL_VERIFICATION" && purpose !== "MOBILE_VERIFICATION") {
+    if (!user && !["REGISTRATION", "EMAIL_VERIFICATION", "MOBILE_VERIFICATION"].includes(purpose)) {
       return { success: false, error: "User not found" }
     }
 
     const otp = type === "email" ? generateOTP() : generateSMSOTP()
     const otpType = mapPurposeToOTPType(purpose)
 
+    // Clear prior codes for same identifier+type to avoid confusion
     await prisma.OTPCode.deleteMany({
-      where: {
-        identifier,
-        type: otpType,
-      },
+      where: { identifier, type: otpType },
     })
 
     await prisma.OTPCode.create({
@@ -179,49 +227,39 @@ export const sendOTP = async (
       },
     })
 
-    let sendResult: boolean
-    let errorMessage: string | undefined
-
-    // Convert purpose to lowercase for sendOTPEmail/sendOTPSMS
     const emailPurpose = purpose.toLowerCase() as "registration" | "login" | "password_reset"
+    let ok = true
+    let err: string | undefined
 
     if (type === "email") {
       try {
-        sendResult = await sendOTPEmail(identifier, otp, emailPurpose)
-      } catch (error) {
-        console.error("sendOTPEmail failed:", error)
-        errorMessage = error instanceof Error ? error.message : "Failed to send email"
-        sendResult = false
+        ok = await sendOTPEmail(identifier, otp, emailPurpose)
+      } catch (e: any) {
+        ok = false
+        err = e?.message || "Failed to send email"
       }
     } else {
-      const smsResult = await sendOTPSMS(identifier, otp, emailPurpose)
-      sendResult = smsResult.success
-      errorMessage = smsResult.error
+      const smsRes = await sendOTPSMS(identifier, otp, emailPurpose)
+      ok = smsRes.success
+      err = (smsRes as any)?.error
     }
 
-    if (!sendResult) {
-      return { success: false, error: errorMessage || `Failed to send OTP via ${type}` }
-    }
-
+    if (!ok) return { success: false, error: err || `Failed to send OTP via ${type}` }
     return { success: true }
   } catch (error: any) {
     console.error("Send OTP error:", error)
-    if (error.code === "P2002") {
-      return { success: false, error: "OTP creation failed due to duplicate entry" }
-    }
-    if (error.code === "P1001") {
-      return { success: false, error: "Database connection failed" }
-    }
-    if (error.code === "P2003") {
-      return { success: false, error: "Invalid user ID for OTP creation" }
-    }
+    if (error?.code === "P2002") return { success: false, error: "OTP creation failed due to duplicate entry" }
+    if (error?.code === "P1001") return { success: false, error: "Database connection failed" }
+    if (error?.code === "P2003") return { success: false, error: "Invalid user ID for OTP creation" }
     return { success: false, error: `Failed to send OTP: ${error.message || "Unknown error"}` }
   } finally {
     await prisma.$disconnect()
   }
 }
 
-// Verify OTP
+/**
+ * Verify OTP and activate user if appropriate
+ */
 export const verifyOTP = async (
   identifier: string,
   code: string,
@@ -231,24 +269,12 @@ export const verifyOTP = async (
     const otpType = mapPurposeToOTPType(purpose)
 
     const otpRecord = await prisma.OTPCode.findFirst({
-      where: {
-        identifier,
-        type: otpType,
-        verified: { equals: false },
-      },
+      where: { identifier, type: otpType, verified: { equals: false } },
+      orderBy: { createdAt: "desc" },
     })
-
-    if (!otpRecord) {
-      return { success: false, error: "Invalid or expired OTP" }
-    }
-
-    if (new Date() > otpRecord.expiresAt) {
-      return { success: false, error: "OTP has expired" }
-    }
-
-    if ((otpRecord.attempts ?? 0) >= 3) {
-      return { success: false, error: "Too many failed attempts" }
-    }
+    if (!otpRecord) return { success: false, error: "Invalid or expired OTP" }
+    if (new Date() > otpRecord.expiresAt) return { success: false, error: "OTP has expired" }
+    if ((otpRecord.attempts ?? 0) >= 3) return { success: false, error: "Too many failed attempts" }
 
     if (otpRecord.code !== code) {
       await prisma.OTPCode.update({
@@ -264,28 +290,19 @@ export const verifyOTP = async (
     })
 
     const user = await prisma.user.findFirst({
-      where: {
-        OR: [{ email: identifier }, { mobile: identifier }],
-      },
+      where: { OR: [{ email: identifier }, { mobile: identifier }] },
     })
 
-    if (otpType === "REGISTRATION" || otpType === "EMAIL_VERIFICATION" || otpType === "MOBILE_VERIFICATION") {
+    if (["REGISTRATION", "EMAIL_VERIFICATION", "MOBILE_VERIFICATION"].includes(otpType)) {
       if (user) {
         const updateData: any = {}
-        if (user.email === identifier) {
-          updateData.email_verified = true
-        }
-        if (user.mobile === identifier) {
-          updateData.mobile_verified = true
-        }
+        if (user.email === identifier) updateData.email_verified = true
+        if (user.mobile === identifier) updateData.mobile_verified = true
         if (user.email_verified || user.mobile_verified || updateData.email_verified || updateData.mobile_verified) {
           updateData.status = "ACTIVE"
         }
 
-        await prisma.user.update({
-          where: { id: user.id },
-          data: updateData,
-        })
+        await prisma.user.update({ where: { id: user.id }, data: updateData })
 
         if ((updateData.email_verified || user.email_verified) && user.email) {
           await sendWelcomeEmail(user.email, user.first_name || "User")
@@ -302,30 +319,22 @@ export const verifyOTP = async (
   }
 }
 
-// Login with password
+/**
+ * Login with password
+ */
 export const loginWithPassword = async (
   identifier: string,
   password: string,
 ): Promise<{ success: boolean; user?: User; error?: string }> => {
   try {
     const user = await prisma.user.findFirst({
-      where: {
-        OR: [{ email: identifier }, { mobile: identifier }],
-      },
+      where: { OR: [{ email: identifier }, { mobile: identifier }] },
     })
-
-    if (!user) {
-      return { success: false, error: "User not found" }
-    }
-
-    if (user.status !== "ACTIVE") {
-      return { success: false, error: `Account is ${user.status}` }
-    }
+    if (!user) return { success: false, error: "User not found" }
+    if (user.status !== "ACTIVE") return { success: false, error: `Account is ${user.status}` }
 
     const isValidPassword = await bcrypt.compare(password, user.password || "")
-    if (!isValidPassword) {
-      return { success: false, error: "Invalid password" }
-    }
+    if (!isValidPassword) return { success: false, error: "Invalid password" }
 
     return {
       success: true,
@@ -349,7 +358,9 @@ export const loginWithPassword = async (
   }
 }
 
-// Reset password
+/**
+ * Reset password (requires valid PASSWORD_RESET OTP)
+ */
 export const resetPassword = async (
   identifier: string,
   newPassword: string,
@@ -357,19 +368,12 @@ export const resetPassword = async (
 ): Promise<{ success: boolean; error?: string }> => {
   try {
     const otpResult = await verifyOTP(identifier, otpCode, "PASSWORD_RESET")
-    if (!otpResult.success) {
-      return otpResult
-    }
+    if (!otpResult.success) return otpResult
 
     const user = await prisma.user.findFirst({
-      where: {
-        OR: [{ email: identifier }, { mobile: identifier }],
-      },
+      where: { OR: [{ email: identifier }, { mobile: identifier }] },
     })
-
-    if (!user) {
-      return { success: false, error: "User not found" }
-    }
+    if (!user) return { success: false, error: "User not found" }
 
     if (newPassword.length < 8 || !/^(?=.*[0-9])(?=.*[!@#$%^&*])/.test(newPassword)) {
       return {
@@ -379,13 +383,7 @@ export const resetPassword = async (
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12)
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        password: hashedPassword,
-      },
-    })
+    await prisma.user.update({ where: { id: user.id }, data: { password: hashedPassword } })
 
     return { success: true }
   } catch (error: any) {
@@ -396,15 +394,13 @@ export const resetPassword = async (
   }
 }
 
-// Get user by ID
+/**
+ * Get user by ID
+ */
 export const getUserById = async (userId: string): Promise<User | null> => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    })
-
+    const user = await prisma.user.findUnique({ where: { id: userId } })
     if (!user) return null
-
     return {
       id: user.id,
       email: user.email || undefined,
@@ -424,7 +420,9 @@ export const getUserById = async (userId: string): Promise<User | null> => {
   }
 }
 
-// Update user profile
+/**
+ * Update user profile
+ */
 export const updateUserProfile = async (
   userId: string,
   updates: Partial<User>,
@@ -432,13 +430,115 @@ export const updateUserProfile = async (
   try {
     await prisma.user.update({
       where: { id: userId },
-      data: updates,
+      data: updates as any,
     })
-
     return { success: true }
   } catch (error: any) {
     console.error("Update profile error:", error)
     return { success: false, error: `Profile update failed: ${error.message || "Unknown error"}` }
+  } finally {
+    await prisma.$disconnect()
+  }
+}
+
+/**
+ * Create an additional organization for a user (ownerId is unique; a user can own only one).
+ */
+export async function createOrganizationForUser(
+  userId: string,
+  name?: string,
+): Promise<{ success: boolean; organizationId?: string; error?: string }> {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: userId } })
+    if (!user) return { success: false, error: "User not found" }
+
+    const { organizationId } = await prisma.$transaction(async (tx) => {
+      const organization = await tx.organization.create({
+        data: {
+          name: name || `${user.first_name || "User"} ${user.last_name || ""}`.trim() + "'s Organization",
+        },
+      })
+
+      const rootUnit = await tx.organizationUnit.create({
+        data: {
+          name: "Root",
+          organizationId: organization.id,
+          level: 0,
+          sortOrder: 0,
+          isActive: true,
+        },
+      })
+
+      const adminRole = await tx.role.create({
+        data: {
+          name: "Admin",
+          description: "Organization administrator with full access",
+          organizationId: organization.id,
+        },
+      })
+
+      // Set as user's primary org (optional; matches initial bootstrap behavior)
+      await tx.user.update({ where: { id: userId }, data: { organizationId: organization.id } })
+
+      await tx.userUnitAssignment.create({
+        data: {
+          userId,
+          unitId: rootUnit.id,
+          roleId: adminRole.id,
+          notes: "Auto-assigned as admin (manual org create)",
+        },
+      })
+
+      return { organizationId: organization.id }
+    })
+
+    return { success: true, organizationId }
+  } catch (error: any) {
+    console.error("Create organization error:", error)
+    return { success: false, error: error?.message || "Unknown error" }
+  } finally {
+    await prisma.$disconnect()
+  }
+}
+
+/**
+ * Create a role in an organization if the user has an admin role in that org.
+ */
+export async function createRole(params: {
+  userId: string
+  organizationId: string
+  name: string
+  description?: string
+}): Promise<{ success: boolean; roleId?: string; error?: string }> {
+  const { userId, organizationId, name, description } = params
+
+  try {
+    const org = await prisma.organization.findUnique({ where: { id: organizationId } })
+    if (!org) return { success: false, error: "Organization not found" }
+
+    // Permission check: user must have "Admin" role in any unit of the org
+    const adminAssignment = await prisma.userUnitAssignment.findFirst({
+      where: {
+        userId,
+        unit: { organizationId },
+        role: { name: "Admin" },
+      },
+      select: { id: true },
+    })
+    if (!adminAssignment) return { success: false, error: "Forbidden: requires Admin role in this organization" }
+
+    const role = await prisma.role.create({
+      data: {
+        name,
+        description,
+        organizationId,
+      },
+    })
+
+    return { success: true, roleId: role.id }
+  } catch (error: any) {
+    console.error("Create role error:", error)
+    return { success: false, error: error?.message || "Unknown error" }
   } finally {
     await prisma.$disconnect()
   }

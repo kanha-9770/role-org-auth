@@ -57,7 +57,8 @@ model User {
   provider        AuthProvider?  @default(EMAIL)
   status          UserStatus     @default(PENDING)
   organizationId  String?        @map("organization_id")
-  organization    Organization?   @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  organization    Organization?  @relation("UserOrganization", fields: [organizationId], references: [id], onDelete: SetNull)
+  ownedOrganization Organization? @relation("Owner") // Added to fix the relation error
   sessions        UserSession[]
   otpCodes        OTPCode[]
   permissions     UserPermission[]    
@@ -74,6 +75,7 @@ model User {
   joinDate        DateTime?      @map("join_date")
   unitAssignments UserUnitAssignment[]
   permissionOverrides UserPermissionOverride[]
+  activities      Activity[]
   createdAt       DateTime       @default(now()) @map("created_at")
   updatedAt       DateTime       @updatedAt @map("updated_at")
 
@@ -125,15 +127,19 @@ model UserSession {
 model Organization {
   id          String   @id @default(cuid())
   name        String
-  users       User[]
+  ownerId     String?  @unique @map("owner_id")
+  owner       User?    @relation("Owner", fields: [ownerId], references: [id], onDelete: SetNull)
+  users       User[]   @relation("UserOrganization")
   organizationUnits OrganizationUnit[]
   roles       Role[]
   permissions Permission[]
   dataSharingRules DataSharingRule[]
+  activities  Activity[]
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("organizations")
+  @@index([ownerId])
 }
 
 model UserPermission {
@@ -187,6 +193,7 @@ model Role {
   shareDataWithPeers Boolean @default(false) @map("share_data_with_peers")
   sortOrder         Int      @default(0) @map("sort_order")
   isActive          Boolean  @default(true) @map("is_active")
+  isAdmin           Boolean  @default(false) @map("is_admin")
   unitAssignments   UnitRoleAssignment[]
   userAssignments   UserUnitAssignment[]
   rolePermissions   RolePermission[]
@@ -314,6 +321,25 @@ model DataSharingRule {
   @@index([targetUnitId])
   @@index([accessLevel])
   @@index([isActive])
+}
+
+model Activity {
+  id             String      @id @default(cuid())
+  type           String
+  description    String?
+  details        Json?
+  userId         String      @map("user_id")
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String?     @map("organization_id")
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  ipAddress      String?     @map("ip_address")
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  @@map("activities")
+  @@index([userId])
+  @@index([organizationId])
+  @@index([type])
+  @@index([createdAt])
 }
 
 model FormModule {
